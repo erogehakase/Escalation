@@ -15,6 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from .models import Scenario
+from .renpy_writer import lazy_scene_body_rel_path
+
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_OPENROUTER_URL = "https://openrouter.ai"
@@ -601,6 +604,7 @@ def generate_translations(
     project_dir: Path,
     game_dir: Path,
     char_map: dict[str, str],
+    scenarios: list[Scenario] | None = None,
     options: TranslationOptions,
 ) -> OllamaUsage:
     invalid = sorted(set(options.languages) - SUPPORTED_LANGUAGES)
@@ -617,6 +621,7 @@ def generate_translations(
             renpy_command=options.renpy_command,
             cache_dir=options.cache_dir,
         )
+        _clean_generated_translation_scene_dir(game_dir / "tl" / language)
         _write_language_font_overrides(game_dir, language)
 
         print(f"Translating names for {language}...")
@@ -646,6 +651,21 @@ def generate_translations(
             batch_size=options.batch_size,
             parallel_batches=options.parallel_batches,
         )
+        if scenarios is not None:
+            print(f"Writing lazy scenario translations for {language}...")
+            _write_lazy_scene_translations(
+                game_dir=game_dir,
+                scenarios=scenarios,
+                language=language,
+                client=client,
+                cache=cache,
+                overrides=overrides,
+                glossary=glossary,
+                reverse_char_map=reverse_char_map,
+                dialogue_character_id=options.dialogue_character_id,
+                batch_size=options.batch_size,
+                parallel_batches=options.parallel_batches,
+            )
     return client.usage
 
 
@@ -690,6 +710,7 @@ def _prepare_renpy_translation_skeleton(
 
     print(f"Generating Ren'Py translation skeleton for {language}...")
     _run_renpy_translate(project_dir, language, renpy_command)
+    _clean_generated_translation_scene_dir(tl_dir)
     _write_renpy_skeleton_manifest(
         manifest_path=manifest_path,
         language=language,
@@ -709,6 +730,25 @@ def _run_renpy_translate(project_dir: Path, language: str, renpy_command: str) -
         raise RuntimeError(
             f"Ren'Py failed to generate translation files for {language}"
         ) from exc
+
+
+def _clean_generated_translation_scene_dir(tl_dir: Path) -> None:
+    scenes_dir = tl_dir / "scenes"
+    if not scenes_dir.exists():
+        return
+    for path in scenes_dir.rglob("*"):
+        if path.is_file() and path.suffix in {".rpy", ".rpyc"}:
+            path.unlink()
+    for path in sorted(scenes_dir.rglob("*"), reverse=True):
+        if path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+    try:
+        scenes_dir.rmdir()
+    except OSError:
+        pass
 
 
 def _renpy_skeleton_manifest_path(cache_dir: Path, language: str) -> Path:
@@ -978,6 +1018,210 @@ def _fill_translation_files(
         updated_text = "\n".join(lines) + "\n"
         if updated_text != raw_text:
             path.write_text(updated_text, encoding="utf-8")
+
+
+def _write_lazy_scene_translations(
+    *,
+    game_dir: Path,
+    scenarios: list[Scenario],
+    language: str,
+    client: OllamaClient,
+    cache: TranslationCache,
+    overrides: dict[str, dict[str, str]],
+    glossary: dict[str, str],
+    reverse_char_map: dict[str, str],
+    dialogue_character_id: int | None,
+    batch_size: int,
+    parallel_batches: int = 1,
+) -> None:
+    base_dir = game_dir / "metadata" / "lazy_scenes" / "base"
+    output_dir = game_dir / "metadata" / "lazy_scenes" / language
+    if not base_dir.is_dir():
+        raise RuntimeError(
+            f"Lazy scene bodies were not found at {base_dir}. Run main.py first."
+        )
+
+    if dialogue_character_id is None:
+        _clean_lazy_translation_dir(output_dir)
+
+    written = 0
+    missing: list[str] = []
+    for scenario in sorted(scenarios, key=lambda item: item.filename):
+        if dialogue_character_id is not None and not _is_character_dialogue_label(
+            scenario.filename, dialogue_character_id
+        ):
+            continue
+
+        rel_path = lazy_scene_body_rel_path(scenario.filename)
+        base_path = base_dir / rel_path
+        if not base_path.is_file():
+            missing.append(base_path.as_posix())
+            continue
+
+        raw_text = base_path.read_text(encoding="utf-8-sig")
+        translated_text = _translate_lazy_scene_body(
+            raw_text=raw_text,
+            base_dir=base_dir,
+            base_path=base_path,
+            language=language,
+            client=client,
+            cache=cache,
+            overrides=overrides,
+            glossary=glossary,
+            reverse_char_map=reverse_char_map,
+            batch_size=batch_size,
+            parallel_batches=parallel_batches,
+        )
+        if translated_text == raw_text:
+            continue
+
+        output_path = output_dir / rel_path
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(translated_text, encoding="utf-8")
+        written += 1
+
+    if missing:
+        preview = "\n".join(f"  - {path}" for path in missing[:10])
+        extra = ""
+        if len(missing) > 10:
+            extra = f"\n  ... and {len(missing) - 10} more"
+        raise RuntimeError(f"Missing lazy scene body files:\n{preview}{extra}")
+
+    print(f"Wrote {written} lazy scenario translation files for {language}.")
+
+
+def _translate_lazy_scene_body(
+    *,
+    raw_text: str,
+    base_dir: Path,
+    base_path: Path,
+    language: str,
+    client: OllamaClient,
+    cache: TranslationCache,
+    overrides: dict[str, dict[str, str]],
+    glossary: dict[str, str],
+    reverse_char_map: dict[str, str],
+    batch_size: int,
+    parallel_batches: int,
+) -> str:
+    repaired_text = _repair_physical_newlines_in_rpy_strings(raw_text)
+    lines = repaired_text.splitlines()
+    replacements = _collect_lazy_scene_replacements(lines)
+    if not replacements:
+        return "\n".join(lines) + "\n" if repaired_text != raw_text else raw_text
+
+    line_updates: dict[int, str] = {}
+    pending: list[TranslationItem] = []
+    pending_by_key: dict[str, list[LineReplacement]] = {}
+    pending_by_source: dict[str, TranslationItem] = {}
+    scenario_dialogue_cache = ScenarioDialogueCache(
+        cache=cache,
+        tl_dir=base_dir,
+        path=base_path,
+    )
+
+    for replacement in replacements:
+        source = replacement.source
+        translated = _override_for(overrides, replacement.kind, source)
+        if translated is None and source in glossary:
+            translated = glossary[source]
+        if translated is None:
+            speaker = (
+                reverse_char_map.get(replacement.speaker_var or "")
+                if replacement.speaker_var
+                else None
+            )
+            item = TranslationItem(
+                _hash_json(
+                    {
+                        "path": str(base_path),
+                        "line": replacement.line_index,
+                        "source": source,
+                        "kind": replacement.kind,
+                    }
+                ),
+                source,
+                replacement.kind,
+                speaker=speaker,
+            )
+            cached = scenario_dialogue_cache.get(item)
+            if cached is not None:
+                translated = cached
+            else:
+                existing_item = pending_by_source.get(item.source)
+                if existing_item is None:
+                    pending.append(item)
+                    pending_by_source[item.source] = item
+                    pending_by_key[item.key] = [replacement]
+                else:
+                    pending_by_key[existing_item.key].append(replacement)
+
+        if translated is not None:
+            line_updates[replacement.line_index] = (
+                _normalize_translation_for_source(source, translated)
+            )
+
+    def cache_file_translation(item: TranslationItem, translation: str) -> None:
+        scenario_dialogue_cache.set(item, translation)
+
+    _translate_pending(
+        pending,
+        language=language,
+        client=client,
+        glossary=glossary,
+        batch_size=batch_size,
+        parallel_batches=parallel_batches,
+        on_translation=cache_file_translation,
+    )
+    for item in pending:
+        translated = scenario_dialogue_cache.get(item)
+        if translated is None:
+            continue
+        for replacement in pending_by_key[item.key]:
+            line_updates[replacement.line_index] = (
+                _normalize_translation_for_source(replacement.source, translated)
+            )
+
+    if not line_updates and repaired_text == raw_text:
+        return raw_text
+
+    for line_index, translated in line_updates.items():
+        lines[line_index] = _replace_first_rpy_string(lines[line_index], translated)
+    return "\n".join(lines) + "\n"
+
+
+def _collect_lazy_scene_replacements(lines: list[str]) -> list[LineReplacement]:
+    replacements: list[LineReplacement] = []
+    for idx, line in enumerate(lines):
+        line_match = _DIALOGUE_LINE_RE.match(line)
+        if not line_match:
+            continue
+        speaker = line_match.group("speaker")
+        if speaker == "voice":
+            continue
+        replacements.append(
+            LineReplacement(
+                line_index=idx,
+                source=_load_rpy_string(line_match.group("literal")),
+                kind="dialogue",
+                speaker_var=speaker,
+            )
+        )
+    return replacements
+
+
+def _clean_lazy_translation_dir(output_dir: Path) -> None:
+    if not output_dir.exists():
+        return
+    for path in output_dir.rglob("*.txt"):
+        if path.is_file():
+            path.unlink()
+    for path in sorted(output_dir.rglob("*"), reverse=True):
+        if path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                pass
 
 
 def _get_cached_file_translation(
@@ -1906,6 +2150,10 @@ def _is_character_dialogue_file(path: Path, character_id: int) -> bool:
     return bool(
         re.search(rf"(^|/)scenes/adv/char/{character_id}_\d+\.rpy$", path.as_posix())
     )
+
+
+def _is_character_dialogue_label(label: str, character_id: int) -> bool:
+    return bool(re.fullmatch(rf"adv_char_{character_id}_\d+", label))
 
 
 def _hash_json(value: Any) -> str:

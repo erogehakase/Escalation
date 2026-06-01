@@ -16,10 +16,70 @@ init python:
     config.keymap["rollforward"] = []
     config.keymap["fast_skip"] = []
 
+    LAZY_SCENE_ROOT = "metadata/lazy_scenes"
+    lazy_scenario_labels = {}
+
     def esc_pause(seconds):
         if renpy.is_skipping():
             return False
         return renpy.pause(seconds)
+
+    def _lazy_scene_rel_path(scenario_label):
+        return scenario_label.replace("_", "/", 2) + ".txt"
+
+    def _lazy_scene_language_key(language):
+        if language:
+            return str(language)
+        return "base"
+
+    def _lazy_scene_runtime_label(language_key, scenario_label):
+        safe_language = "".join(
+            ch if ch.isalnum() or ch == "_" else "_"
+            for ch in language_key
+        )
+        safe_scenario = "".join(
+            ch if ch.isalnum() or ch == "_" else "_"
+            for ch in scenario_label
+        )
+        return "lazy_scene_{}_{}".format(safe_language, safe_scenario)
+
+    def _read_lazy_scene_body(path):
+        f = renpy.file(path)
+        try:
+            raw = f.read()
+        finally:
+            f.close()
+        if not isinstance(raw, str):
+            raw = raw.decode("utf-8")
+        return raw
+
+    def lazy_scenario_label(scenario_label):
+        language = renpy.game.preferences.language
+        rel_path = _lazy_scene_rel_path(scenario_label)
+        candidates = []
+        if language:
+            candidates.append((str(language), "{}/{}/{}".format(LAZY_SCENE_ROOT, language, rel_path)))
+        candidates.append(("base", "{}/base/{}".format(LAZY_SCENE_ROOT, rel_path)))
+
+        for language_key, path in candidates:
+            if not renpy.loadable(path):
+                continue
+
+            cache_key = (language_key, scenario_label)
+            cached_label = lazy_scenario_labels.get(cache_key)
+            if cached_label:
+                return cached_label
+
+            runtime_label = _lazy_scene_runtime_label(language_key, scenario_label)
+            script = "label {}:\n{}".format(runtime_label, _read_lazy_scene_body(path))
+            loaded_label = renpy.load_string(script, filename=path)
+            if not loaded_label:
+                return None
+            lazy_scenario_labels[cache_key] = runtime_label
+            return runtime_label
+
+        renpy.log("Lazy scenario body not found: {}".format(scenario_label))
+        return None
 
     def cleanup_scenario_audio():
         renpy.music.stop(channel="voice")
@@ -79,8 +139,8 @@ label scenario_loop:
     $ scenario_idx = renpy.call_screen("scenario_select", char_id=char_id)
     if type(scenario_idx) is not int:
         jump character_loop
-    $ scenario_label = "adv_char_{}_{}".format(char_id, scenario_idx)
-    if not renpy.has_label(scenario_label):
+    $ scenario_label = lazy_scenario_label("adv_char_{}_{}".format(char_id, scenario_idx))
+    if scenario_label is None:
         jump scenario_loop
     $ renpy.block_rollback(purge=True)
     $ current_scenario_exit_label = "scenario_loop"
@@ -106,8 +166,8 @@ label main_story_episode_loop:
     $ episode_id = renpy.call_screen("main_story_episode_select", chapter_id=chapter_id)
     if type(episode_id) is not int:
         jump main_story_chapter_loop
-    $ scenario_label = "adv_main_{}_{}".format(chapter_id, episode_id)
-    if not renpy.has_label(scenario_label):
+    $ scenario_label = lazy_scenario_label("adv_main_{}_{}".format(chapter_id, episode_id))
+    if scenario_label is None:
         jump main_story_episode_loop
     $ renpy.block_rollback(purge=True)
     $ current_scenario_exit_label = "main_story_episode_loop"
@@ -133,8 +193,8 @@ label event_story_episode_loop:
     $ episode_id = renpy.call_screen("event_story_episode_select", event_id=event_id)
     if type(episode_id) is not int:
         jump event_story_loop
-    $ scenario_label = "adv_event_{}_{}".format(event_id, episode_id)
-    if not renpy.has_label(scenario_label):
+    $ scenario_label = lazy_scenario_label("adv_event_{}_{}".format(event_id, episode_id))
+    if scenario_label is None:
         jump event_story_episode_loop
     $ renpy.block_rollback(purge=True)
     $ current_scenario_exit_label = "event_story_episode_loop"

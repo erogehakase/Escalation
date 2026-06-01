@@ -1,6 +1,5 @@
 init python:
     import json
-    import os
     import re
 
     ADV_CHAR_RE = re.compile(r"^adv_char_(\d+)_(\d+)$")
@@ -27,7 +26,7 @@ init python:
     SCENARIO_LIST_WIDTH = 430
     SCENARIO_EVENT_PREVIEW_WIDTH = 360
     SCENARIO_EVENT_PREVIEW_HEIGHT = 202
-    SKIPPED_EVENT_IMAGE_REFS = {"83438378_8D9589E696CA"}
+    MENU_MANIFEST_PATH = "metadata/menu_manifest.json"
 
     scenario_map = {}
     main_story_map = {}
@@ -38,234 +37,190 @@ init python:
     char_image_map = {}
     char_fullbody_map = {}
     char_halfbody_map = {}
-    char_episode_icon_map = {}
     scenario_event_image_map = {}
+    menu_manifest = {}
+    menu_manifest_loaded = False
 
-    for lbl in renpy.get_all_labels():
-        m = ADV_CHAR_RE.match(lbl)
-        if m:
-            cid = int(m.group(1))
-            idx = int(m.group(2))
-            scenario_map.setdefault(cid, []).append(idx)
-        m = ADV_MAIN_RE.match(lbl)
-        if m:
-            chapter_id = int(m.group(1))
-            episode_id = int(m.group(2))
-            main_story_map.setdefault(chapter_id, []).append(episode_id)
-        m = ADV_EVENT_RE.match(lbl)
-        if m:
-            event_id = int(m.group(1))
-            episode_id = int(m.group(2))
-            event_story_map.setdefault(event_id, []).append(episode_id)
-
-    for cid in scenario_map:
-        scenario_map[cid].sort()
-
-    for chapter_id in main_story_map:
-        main_story_map[chapter_id].sort()
-
-    for event_id in event_story_map:
-        event_story_map[event_id].sort()
-
-    character_ids = sorted(scenario_map.keys())
-    main_chapter_ids = sorted(main_story_map.keys())
-    event_ids = sorted(event_story_map.keys())
-
-    def _load_char_names(path):
-        with open(path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        result = {}
-        for c in meta.get("characters", []):
-            names = c.get("inferred_from_scenarios", {}).get("character_names", [])
-            result[c["id"]] = " / ".join(names) if names else "Character {}".format(c["id"])
-        return result
-
-    def _image_file_exists(image_path):
-        return os.path.isfile(os.path.join(renpy.config.gamedir, "images", image_path))
-
-    def _fullbody_image_path(ref):
-        return "fullbody/{}.png".format(ref)
-
-    def _event_image_path(ref):
-        return "event/{}.png".format(ref)
-
-    def _sprite_image_path(ref):
-        return "sprites/{}.png".format(ref)
-
-    def _scenario_json_paths(filename):
-        return [
-            os.path.normpath(os.path.join(renpy.config.gamedir, os.pardir, os.pardir, "export", "json", "{}.json".format(filename))),
-            os.path.normpath(os.path.join(renpy.config.gamedir, "metadata", "json", "{}.json".format(filename))),
-        ]
-
-    def _load_scenario_event_images(filename):
-        for path in _scenario_json_paths(filename):
-            if not os.path.isfile(path):
-                continue
-
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-
-            images = []
-            for ref in data.get("EventImages", []) or []:
-                if ref in SKIPPED_EVENT_IMAGE_REFS:
-                    continue
-
-                image_path = _event_image_path(ref)
-                if _image_file_exists(image_path):
-                    images.append(image_path)
-            return images
-
-        return []
-
-    def _load_char_fullbodies(path):
-        with open(path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        result = {}
-        for c in meta.get("characters", []):
-            profile_stands = c.get("texture_assets", {}).get("profile_stand", [])
-            images = [
-                _fullbody_image_path(ref)
-                for ref in profile_stands
-                if _image_file_exists(_fullbody_image_path(ref))
-            ]
-            if images:
-                result[c["id"]] = images
-        return result
-
-    def _load_char_halfbodies(path):
-        with open(path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        result = {}
-        for c in meta.get("characters", []):
-            own_refs = c.get("inferred_from_scenarios", {}).get("own_stand_refs", [])
-            if not own_refs:
-                continue
-            costume_groups = {}
-            for ref in own_refs:
-                parts = ref.split("_")
-                if len(parts) != 4:
-                    continue
-                costume_id = parts[2]
-                image_path = _sprite_image_path(ref)
-                if not _image_file_exists(image_path):
-                    continue
-                costume_groups.setdefault(costume_id, []).append(image_path)
-            groups = []
-            for costume_id in sorted(costume_groups):
-                variants = costume_groups[costume_id]
-                groups.append((variants[0], variants))
-            if groups:
-                result[c["id"]] = groups
-        return result
-
-    def _episode_icon_image_path(asset_id):
-        return "episode_icons/episode_character_{}.png".format(asset_id)
-
-    def _load_char_episode_icons(path):
-        with open(path, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        result = {}
-        for c in meta.get("characters", []):
-            image_path = _episode_icon_image_path(c["asset_id"])
-            if _image_file_exists(image_path):
-                result[c["id"]] = image_path
-        return result
-
-    def _metadata_paths():
-        return [
-            os.path.normpath(os.path.join(renpy.config.gamedir, os.pardir, os.pardir, "export", "metadata", "characters.json")),
-            os.path.normpath(os.path.join(renpy.config.gamedir, "metadata", "characters.json")),
-        ]
-
-    for _p in _metadata_paths():
-        if not os.path.isfile(_p):
-            continue
+    def _load_json_file(path):
+        f = renpy.file(path)
         try:
-            char_name_map = _load_char_names(_p)
-            char_fullbody_map = _load_char_fullbodies(_p)
-            char_halfbody_map = _load_char_halfbodies(_p)
-            char_episode_icon_map = _load_char_episode_icons(_p)
-            char_image_map = {}
-            for cid in character_ids:
-                icon = char_episode_icon_map.get(cid)
-                if icon is not None:
-                    char_image_map[cid] = icon
-                elif cid in char_fullbody_map:
-                    char_image_map[cid] = char_fullbody_map[cid][0]
-            break
+            raw = f.read()
+        finally:
+            f.close()
+        if not isinstance(raw, str):
+            raw = raw.decode("utf-8")
+        return json.loads(raw)
+
+    def _image_file_loadable(image_path):
+        return renpy.loadable("images/{}".format(image_path))
+
+    def _load_menu_manifest():
+        generated_manifest = globals().get("generated_menu_manifest")
+        if isinstance(generated_manifest, dict):
+            return generated_manifest
+        try:
+            return _load_json_file(MENU_MANIFEST_PATH)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            renpy.log("Unable to load character metadata from {}: {}".format(_p, exc))
+            renpy.log("Unable to load menu manifest {}: {}".format(MENU_MANIFEST_PATH, exc))
+            return {}
 
-    for cid in character_ids:
-        for idx in scenario_map.get(cid, []):
-            if idx not in SCENARIO_EVENT_PREVIEW_INDICES:
+    def _load_int_list_map(value):
+        result = {}
+        if not isinstance(value, dict):
+            return result
+        for key, raw_values in value.items():
+            try:
+                int_key = int(key)
+            except (TypeError, ValueError):
+                continue
+            values = []
+            if isinstance(raw_values, list):
+                for raw_value in raw_values:
+                    try:
+                        values.append(int(raw_value))
+                    except (TypeError, ValueError):
+                        pass
+            if values:
+                result[int_key] = sorted(set(values))
+        return result
+
+    def _ensure_menu_manifest_loaded():
+        global scenario_map
+        global main_story_map
+        global event_story_map
+        global event_title_map
+        global event_icon_map
+        global char_name_map
+        global char_image_map
+        global char_fullbody_map
+        global char_halfbody_map
+        global scenario_event_image_map
+        global character_ids
+        global main_chapter_ids
+        global event_ids
+        global menu_manifest
+        global menu_manifest_loaded
+
+        if menu_manifest_loaded:
+            return
+
+        menu_manifest = _load_menu_manifest()
+        scenario_map = _load_int_list_map(menu_manifest.get("character_scenarios", {}))
+        main_story_map = _load_int_list_map(menu_manifest.get("main_story", {}))
+        event_story_map = _load_int_list_map(menu_manifest.get("event_story", {}))
+
+        character_ids = sorted(scenario_map.keys())
+        main_chapter_ids = sorted(main_story_map.keys())
+        event_ids = sorted(event_story_map.keys())
+
+        event_title_map = {}
+        event_icon_map = {}
+        char_name_map = {}
+        char_image_map = {}
+        char_fullbody_map = {}
+        char_halfbody_map = {}
+        scenario_event_image_map = {}
+
+        for c in menu_manifest.get("characters", []):
+            try:
+                cid = int(c["id"])
+            except (KeyError, TypeError, ValueError):
                 continue
 
-            filename = "adv_char_{}_{}".format(cid, idx)
+            name = c.get("name")
+            if name:
+                char_name_map[cid] = name
+
+            image = c.get("image")
+            if image and _image_file_loadable(image):
+                char_image_map[cid] = image
+
+            fullbody_images = [
+                image_path
+                for image_path in c.get("fullbody_images", [])
+                if _image_file_loadable(image_path)
+            ]
+            if fullbody_images:
+                char_fullbody_map[cid] = fullbody_images
+
+            halfbody_groups = []
+            for group in c.get("halfbody_groups", []):
+                if not group or len(group) != 2:
+                    continue
+                first_image, variant_images = group
+                variant_images = [
+                    image_path
+                    for image_path in variant_images
+                    if _image_file_loadable(image_path)
+                ]
+                if first_image in variant_images:
+                    halfbody_groups.append((first_image, variant_images))
+            if halfbody_groups:
+                char_halfbody_map[cid] = halfbody_groups
+
+        for cid_text, scenario_images in menu_manifest.get("scenario_event_images", {}).items():
             try:
-                event_images = _load_scenario_event_images(filename)
-                if event_images:
-                    scenario_event_image_map.setdefault(cid, {})[idx] = event_images
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                renpy.log("Unable to load scenario EventImages from {}: {}".format(filename, exc))
-
-    if not char_name_map:
-        char_name_map = {
-            cid: "Character {}".format(cid)
-            for cid in character_ids
-        }
-
-    def _load_event_metadata():
-        paths = [
-            os.path.normpath(os.path.join(renpy.config.gamedir, os.pardir, os.pardir, "export", "metadata", "events.json")),
-            os.path.normpath(os.path.join(renpy.config.gamedir, "metadata", "events.json")),
-        ]
-        for path in paths:
-            if not os.path.isfile(path):
+                cid = int(cid_text)
+            except (TypeError, ValueError):
                 continue
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    meta = json.load(f)
-                titles = {}
-                icons = {}
-                for ev in meta.get("events", []):
-                    eid = ev.get("id")
-                    title_episode = ev.get("title_episode")
-                    title = ev.get("title", "")
-                    if title and title_episode == 0:
-                        titles[eid] = title
-                    if ev.get("has_icon", False):
-                        icon_id = ev.get("icon_id", "{:03d}".format(eid))
-                        icon_path = "episode_icons/episode_event_{}.png".format(icon_id)
-                        if _image_file_exists(icon_path):
-                            icons[eid] = icon_path
-                return titles, icons
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                renpy.log("Unable to load event metadata from {}: {}".format(path, exc))
-        return {}, {}
+            for idx_text, event_images in scenario_images.items():
+                try:
+                    idx = int(idx_text)
+                except (TypeError, ValueError):
+                    continue
+                loadable_images = [
+                    image_path
+                    for image_path in event_images
+                    if _image_file_loadable(image_path)
+                ]
+                if loadable_images:
+                    scenario_event_image_map.setdefault(cid, {})[idx] = loadable_images
 
-    event_title_map, event_icon_map = _load_event_metadata()
+        for ev in menu_manifest.get("events", []):
+            try:
+                eid = int(ev["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            title = ev.get("title")
+            if title:
+                event_title_map[eid] = title
+            icon = ev.get("icon")
+            if icon and _image_file_loadable(icon):
+                event_icon_map[eid] = icon
+
+        if not char_name_map:
+            char_name_map = {
+                cid: "Character {}".format(cid)
+                for cid in character_ids
+            }
+
+        menu_manifest_loaded = True
 
     def _translate_char_display_name(name):
         return " / ".join(_(part) for part in name.split(" / "))
 
     def get_char_name(cid):
+        _ensure_menu_manifest_loaded()
         return _translate_char_display_name(char_name_map.get(cid, "Character {}".format(cid)))
 
     def get_char_image(cid):
+        _ensure_menu_manifest_loaded()
         return char_image_map.get(cid)
 
     def get_char_fullbody_images(cid):
+        _ensure_menu_manifest_loaded()
         return char_fullbody_map.get(cid, [])
 
     def get_char_halfbody_images(cid):
+        _ensure_menu_manifest_loaded()
         return char_halfbody_map.get(cid, [])
 
     def get_scenario_event_images(cid, idx):
+        _ensure_menu_manifest_loaded()
         return scenario_event_image_map.get(cid, {}).get(idx, [])
 
     def get_scenarios(cid):
+        _ensure_menu_manifest_loaded()
         return scenario_map.get(cid, [])
 
     def get_favourite_character_ids():
@@ -314,9 +269,9 @@ init python:
         renpy.restart_interaction()
 
     def get_selectable_character_ids(favourites_only=False):
+        _ensure_menu_manifest_loaded()
         selectable = [
             cid for cid in character_ids
-            if get_char_image(cid) is not None
         ]
         if favourites_only:
             favourites = set(get_favourite_character_ids())
@@ -340,12 +295,15 @@ init python:
         return get_selectable_character_ids(favourites_only)[start:start + CHARACTER_SELECT_PAGE_SIZE]
 
     def get_main_chapters():
+        _ensure_menu_manifest_loaded()
         return main_chapter_ids
 
     def get_main_episodes(chapter_id):
+        _ensure_menu_manifest_loaded()
         return main_story_map.get(chapter_id, [])
 
     def get_main_chapter_select_page_count():
+        _ensure_menu_manifest_loaded()
         chapter_count = len(main_chapter_ids)
         return max(1, (chapter_count + MAIN_CHAPTER_SELECT_PAGE_SIZE - 1) // MAIN_CHAPTER_SELECT_PAGE_SIZE)
 
@@ -359,18 +317,23 @@ init python:
         return main_chapter_ids[start:start + MAIN_CHAPTER_SELECT_PAGE_SIZE]
 
     def get_events():
+        _ensure_menu_manifest_loaded()
         return event_ids
 
     def get_event_episodes(event_id):
+        _ensure_menu_manifest_loaded()
         return event_story_map.get(event_id, [])
 
     def get_event_title(event_id):
+        _ensure_menu_manifest_loaded()
         return event_title_map.get(event_id, "")
 
     def get_event_icon(event_id):
+        _ensure_menu_manifest_loaded()
         return event_icon_map.get(event_id)
 
     def get_event_select_page_count():
+        _ensure_menu_manifest_loaded()
         count = len(event_ids)
         return max(1, (count + EVENT_SELECT_PAGE_SIZE - 1) // EVENT_SELECT_PAGE_SIZE)
 
@@ -451,9 +414,16 @@ screen character_select():
                                     action Return(cid)
                                     tooltip get_char_name(cid)
 
-                                    add char_image:
-                                        xysize (CHARACTER_SELECT_TILE_WIDTH, CHARACTER_SELECT_TILE_HEIGHT)
-                                        fit "contain"
+                                    if char_image:
+                                        add char_image:
+                                            xysize (CHARACTER_SELECT_TILE_WIDTH, CHARACTER_SELECT_TILE_HEIGHT)
+                                            fit "contain"
+                                    else:
+                                        text get_char_name(cid):
+                                            xalign 0.5
+                                            yalign 0.5
+                                            color "#ffffff"
+                                            hover_color gui.hover_color
 
                                 textbutton favourite_label:
                                     xysize (150, 36)

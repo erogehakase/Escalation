@@ -170,6 +170,16 @@ def _generate_scene(
     lines: list[str] = []
     lines.append(f"label {scenario.filename}:")
     lines.append("")
+    lines.extend(_generate_scene_body(scenario, char_map, missing_assets))
+    return lines
+
+
+def _generate_scene_body(
+    scenario: Scenario,
+    char_map: dict[str, str],
+    missing_assets: Mapping[str, Collection[str]] | None = None,
+) -> list[str]:
+    lines: list[str] = []
 
     current_speaker: str | None = None
     dialogue_type: str = "Talk"
@@ -630,11 +640,43 @@ def write_scene_rpy(
     return output_path
 
 
-def _clean_generated_scene_dir(output_dir: Path) -> None:
+def lazy_scene_body_rel_path(label: str) -> Path:
+    label_path = label.replace("_", "/", 2)
+    return Path(f"{label_path}.txt")
+
+
+def write_lazy_scene_body(
+    scenario: Scenario,
+    char_map: dict[str, str],
+    output_dir: Path,
+    missing_assets: Mapping[str, Collection[str]] | None = None,
+) -> Path:
+    output_path = output_dir / lazy_scene_body_rel_path(scenario.filename)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = _generate_scene_body(scenario, char_map, missing_assets)
+    output_path.write_text("\n".join(lines), encoding="utf-8")
+    return output_path
+
+
+def clean_generated_scene_dir(output_dir: Path) -> None:
     if not output_dir.exists():
         return
     for path in output_dir.rglob("*"):
         if path.is_file() and path.suffix in {".rpy", ".rpyc"}:
+            path.unlink()
+    for path in sorted(output_dir.rglob("*"), reverse=True):
+        if path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
+def clean_lazy_scene_body_dir(output_dir: Path) -> None:
+    if not output_dir.exists():
+        return
+    for path in output_dir.rglob("*.txt"):
+        if path.is_file():
             path.unlink()
     for path in sorted(output_dir.rglob("*"), reverse=True):
         if path.is_dir():
@@ -653,10 +695,28 @@ def write_all_scenes(
     clean: bool = True,
 ) -> list[Path]:
     if clean:
-        _clean_generated_scene_dir(output_dir)
+        clean_generated_scene_dir(output_dir)
 
     paths: list[Path] = []
     for s in scenarios:
         p = write_scene_rpy(s, char_map, output_dir, missing_assets)
+        paths.append(p)
+    return paths
+
+
+def write_all_lazy_scenes(
+    scenarios: list[Scenario],
+    char_map: dict[str, str],
+    output_dir: Path,
+    missing_assets: Mapping[str, Collection[str]] | None = None,
+    *,
+    clean: bool = True,
+) -> list[Path]:
+    if clean:
+        clean_lazy_scene_body_dir(output_dir)
+
+    paths: list[Path] = []
+    for s in scenarios:
+        p = write_lazy_scene_body(s, char_map, output_dir, missing_assets)
         paths.append(p)
     return paths

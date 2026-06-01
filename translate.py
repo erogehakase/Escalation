@@ -6,6 +6,8 @@ import traceback
 from pathlib import Path
 
 from renpy_converter.scenario_parser import (
+    collect_event_scenario_filenames,
+    collect_main_scenario_filenames,
     collect_scenario_filenames,
     collect_speaker_names,
     parse_characters_json,
@@ -135,6 +137,10 @@ def main() -> None:
             sys.exit(1)
 
     scenario_filenames = collect_scenario_filenames(characters)
+    main_filenames = collect_main_scenario_filenames(json_dir)
+    event_filenames = collect_event_scenario_filenames(json_dir)
+    scenario_filenames |= main_filenames
+    scenario_filenames |= event_filenames
     print(f"Found {len(scenario_filenames)} scenario files to process")
 
     scenarios: list[Scenario] = []
@@ -193,6 +199,7 @@ def main() -> None:
             project_dir=project_dir,
             game_dir=game_dir,
             char_map=char_map,
+            scenarios=scenarios,
             options=translation_options,
         )
     except (OSError, ValueError, RuntimeError) as exc:

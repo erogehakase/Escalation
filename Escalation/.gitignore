@@ -5,6 +5,8 @@
 /game/audio/*
 /game/scenes/adv/*
 /game/tl/*
+/game/metadata
+/game/menu_manifest_data.rp*
 
 # Compiled script files. These are important for saving, and so should
 # be preserved by developer and build systems after the game has been released.

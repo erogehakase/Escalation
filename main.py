@@ -16,9 +16,11 @@ from renpy_converter.scenario_parser import (
 )
 from renpy_converter.renpy_writer import (
     build_character_map,
-    write_all_scenes,
+    clean_generated_scene_dir,
+    write_all_lazy_scenes,
     write_characters_rpy_from_map,
 )
+from renpy_converter.menu_manifest import write_menu_manifest, write_menu_manifest_rpy
 from renpy_converter.models import Scenario
 
 JSON_DIR = Path("export/json")
@@ -93,14 +95,26 @@ def main() -> None:
     print("Copying assets...")
     asset_result = collect_and_copy_assets(scenarios, characters, event_ids)
 
+    menu_manifest_path = GAME_DIR / "metadata" / "menu_manifest.json"
+    write_menu_manifest(scenarios, characters, event_ids, menu_manifest_path)
+    print(f"Wrote {menu_manifest_path}")
+
+    menu_manifest_rpy_path = GAME_DIR / "menu_manifest_data.rpy"
+    write_menu_manifest_rpy(scenarios, characters, event_ids, menu_manifest_rpy_path)
+    print(f"Wrote {menu_manifest_rpy_path}")
+
     scenes_dir = GAME_DIR / "scenes"
-    scene_paths = write_all_scenes(
+    clean_generated_scene_dir(scenes_dir)
+    print(f"Cleaned generated scene scripts from {scenes_dir}")
+
+    lazy_scenes_dir = GAME_DIR / "metadata" / "lazy_scenes" / "base"
+    scene_paths = write_all_lazy_scenes(
         scenarios,
         char_map,
-        scenes_dir,
+        lazy_scenes_dir,
         missing_assets=asset_result.missing_by_category,
     )
-    print(f"Wrote {len(scene_paths)} scene files to {scenes_dir}")
+    print(f"Wrote {len(scene_paths)} lazy scene bodies to {lazy_scenes_dir}")
 
     print("Done.")
 
